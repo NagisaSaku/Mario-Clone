@@ -1,0 +1,768 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Super Pixel Bros</title>
+<style>
+  @import url('https://fonts.googleapis.com/css2?family=Press+Start+2P&display=swap');
+
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+
+  body {
+    background: #1a0a2e;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    min-height: 100vh;
+    font-family: 'Press Start 2P', monospace;
+    overflow: hidden;
+  }
+
+  #ui {
+    display: flex;
+    justify-content: space-between;
+    width: 800px;
+    color: #fff;
+    font-size: 10px;
+    padding: 8px 12px;
+    background: #0d0020;
+    border: 3px solid #ff6b35;
+    border-bottom: none;
+    image-rendering: pixelated;
+  }
+
+  #ui span { color: #ffdd57; }
+
+  #gameWrapper {
+    position: relative;
+    border: 3px solid #ff6b35;
+    box-shadow: 0 0 40px #ff6b3560, 0 0 80px #9b59b610;
+  }
+
+  canvas {
+    display: block;
+    background: #5c94fc;
+    image-rendering: pixelated;
+  }
+
+  #overlay {
+    position: absolute;
+    inset: 0;
+    background: rgba(0,0,0,0.82);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    color: #fff;
+    gap: 20px;
+  }
+
+  #overlay h1 {
+    font-size: 22px;
+    color: #ff6b35;
+    text-shadow: 3px 3px 0 #c0392b, 0 0 20px #ff6b3580;
+    letter-spacing: 2px;
+    animation: pulse 1.2s infinite alternate;
+  }
+
+  @keyframes pulse { from { transform: scale(1); } to { transform: scale(1.04); } }
+
+  #overlay p { font-size: 8px; color: #aaa; line-height: 2; text-align: center; }
+
+  #startBtn {
+    font-family: 'Press Start 2P', monospace;
+    font-size: 11px;
+    padding: 12px 28px;
+    background: #ff6b35;
+    color: #fff;
+    border: none;
+    cursor: pointer;
+    box-shadow: 0 4px 0 #c0392b;
+    transition: transform 0.1s, box-shadow 0.1s;
+    letter-spacing: 1px;
+  }
+
+  #startBtn:hover { transform: translateY(2px); box-shadow: 0 2px 0 #c0392b; }
+
+  #controls {
+    width: 800px;
+    color: #555;
+    font-size: 7px;
+    padding: 6px 12px;
+    background: #0d0020;
+    border: 3px solid #ff6b35;
+    border-top: none;
+    display: flex;
+    gap: 20px;
+    justify-content: center;
+  }
+
+  #controls span { color: #ff6b35; }
+</style>
+</head>
+<body>
+
+<div id="ui">
+  <div>SCORE: <span id="scoreDisplay">0</span></div>
+  <div>COINS: <span id="coinDisplay">0</span></div>
+  <div>LIVES: <span id="livesDisplay">3</span></div>
+  <div>LEVEL: <span id="levelDisplay">1</span></div>
+</div>
+<div id="gameWrapper">
+  <canvas id="gameCanvas" width="800" height="450"></canvas>
+  <div id="overlay">
+    <h1>SUPER PIXEL BROS</h1>
+    <p>Collect coins. Stomp enemies.<br>Reach the flag to win!</p>
+    <button id="startBtn">▶ START GAME</button>
+    <p style="color:#ffdd57; font-size:7px;">← → MOVE &nbsp; SPACE / ↑ JUMP</p>
+  </div>
+</div>
+<div id="controls">
+  <div><span>←→</span> MOVE</div>
+  <div><span>SPACE / ↑</span> JUMP</div>
+  <div><span>STOMP</span> ENEMY TO KILL</div>
+</div>
+
+<script>
+const canvas = document.getElementById('gameCanvas');
+const ctx = canvas.getContext('2d');
+const W = canvas.width, H = canvas.height;
+
+// Pixel palette
+const C = {
+  sky: '#5c94fc', skyLow: '#3a6fd8',
+  ground: '#c84c0c', groundTop: '#e07840',
+  brick: '#c84c0c', brickTop: '#e8804c',
+  qBlock: '#f8b400', qBlockShine: '#ffd060',
+  player: '#e83838', playerSkin: '#f8c060', playerHat: '#e83838',
+  coin: '#ffd700', coinShine: '#fff8a0',
+  goomba: '#b85820', goombaDark: '#704010',
+  flag: '#22cc44', pole: '#888',
+  cloud: '#fff', cloudShadow: '#dde',
+  pipe: '#00a832', pipeDark: '#007020', pipeTop: '#00cc44',
+  hill: '#3a8c3a', hillShine: '#4aac4a',
+  bush: '#228b22', bushLight: '#32bb32',
+  star: '#ffd700',
+};
+
+let state = 'menu'; // menu, playing, dead, win, gameover
+let score = 0, coins = 0, lives = 3, level = 1;
+let keys = {};
+let camera = { x: 0 };
+let particles = [];
+let deathTimer = 0;
+let winTimer = 0;
+
+// ---- LEVEL GENERATION ----
+function buildLevel() {
+  const WORLD_W = 3200;
+  const platforms = [];
+  const enemies = [];
+  const coinItems = [];
+  const qblocks = [];
+  const pipes = [];
+
+  // Ground
+  for (let x = 0; x < WORLD_W; x += 32) {
+    platforms.push({ x, y: H - 48, w: 32, h: 48, type: 'ground' });
+  }
+
+  // Gaps
+  const gapPositions = [640, 960, 1440, 1920, 2400];
+  gapPositions.forEach(gx => {
+    for (let i = 0; i < 4; i++) {
+      platforms.splice(platforms.findIndex(p => p.x === gx + i*32 && p.y === H-48), 1);
+    }
+  });
+
+  // Floating platforms
+  const floats = [
+    {x:300,y:280,w:96}, {x:500,y:220,w:64}, {x:700,y:260,w:96},
+    {x:900,y:200,w:128}, {x:1100,y:240,w:64}, {x:1300,y:180,w:96},
+    {x:1500,y:220,w:128}, {x:1700,y:200,w:96}, {x:1900,y:260,w:64},
+    {x:2100,y:180,w:128}, {x:2300,y:220,w:96}, {x:2500,y:200,w:64},
+    {x:2700,y:240,w:128}, {x:2900,y:180,w:96},
+  ];
+  floats.forEach(f => {
+    for (let x = f.x; x < f.x + f.w; x += 32)
+      platforms.push({ x, y: f.y, w: 32, h: 16, type: 'brick' });
+  });
+
+  // Question blocks
+  const qbPos = [
+    {x:320,y:248},{x:352,y:248},{x:384,y:248},
+    {x:760,y:228},{x:920,y:168},{x:952,y:168},
+    {x:1560,y:188},{x:1760,y:168},{x:2160,y:148},
+    {x:2560,y:168},{x:2760,y:208},
+  ];
+  qbPos.forEach(q => qblocks.push({ x:q.x, y:q.y, w:32, h:32, hit:false, bounceY:0 }));
+
+  // Coins scattered
+  for (let i = 0; i < 60; i++) {
+    const cx = 200 + Math.floor(Math.random() * (WORLD_W - 400));
+    const cy = H - 80 - Math.floor(Math.random() * 120);
+    coinItems.push({ x: cx + 8, y: cy, w: 16, h: 16, collected: false, bobOffset: Math.random() * Math.PI * 2 });
+  }
+
+  // Pipes
+  const pipePos = [400, 800, 1200, 1600, 2000, 2400, 2800];
+  pipePos.forEach(px => {
+    const ph = 48 + Math.floor(Math.random()*32);
+    pipes.push({ x: px, y: H-48-ph, w: 48, h: ph });
+  });
+
+  // Enemies (goombas)
+  const enemyPos = [500,750,1050,1350,1650,1950,2150,2450,2650,2850,3050];
+  enemyPos.forEach(ex => {
+    enemies.push({ x: ex, y: H-80, w: 32, h: 32, vx: -1, vy: 0, dead: false, deadTimer: 0, onGround: false });
+  });
+
+  // Flag
+  const flag = { x: WORLD_W - 160, poleY: H - 48 - 180, poleH: 180 };
+
+  return { platforms, enemies, coinItems, qblocks, pipes, flag, WORLD_W };
+}
+
+// ---- PLAYER ----
+function makePlayer() {
+  return {
+    x: 80, y: H - 100,
+    w: 28, h: 36,
+    vx: 0, vy: 0,
+    onGround: false,
+    facingRight: true,
+    animFrame: 0, animTimer: 0,
+    invincible: 0,
+    dead: false,
+  };
+}
+
+let lvl = buildLevel();
+let player = makePlayer();
+
+// ---- PHYSICS ----
+function rectOverlap(a, b) {
+  return a.x < b.x + b.w && a.x + a.w > b.x &&
+         a.y < b.y + b.h && a.y + a.h > b.y;
+}
+
+function resolveY(entity, plats) {
+  entity.onGround = false;
+  for (const p of plats) {
+    if (!rectOverlap(entity, p)) continue;
+    const prevBottom = entity.y + entity.h - entity.vy;
+    const prevTop = entity.y - entity.vy;
+    if (entity.vy > 0 && prevBottom <= p.y + 4) {
+      entity.y = p.y - entity.h;
+      entity.vy = 0;
+      entity.onGround = true;
+    } else if (entity.vy < 0 && prevTop >= p.y + p.h - 4) {
+      entity.y = p.y + p.h;
+      entity.vy = 0;
+    }
+  }
+}
+
+function resolveX(entity, plats) {
+  for (const p of plats) {
+    if (!rectOverlap(entity, p)) continue;
+    if (entity.vx > 0) entity.x = p.x - entity.w;
+    else if (entity.vx < 0) entity.x = p.x + p.w;
+    entity.vx = 0;
+  }
+}
+
+// ---- PARTICLES ----
+function spawnParticles(x, y, color, count=6) {
+  for (let i = 0; i < count; i++) {
+    const angle = (Math.PI * 2 / count) * i + Math.random() * 0.5;
+    const spd = 2 + Math.random() * 3;
+    particles.push({
+      x, y, vx: Math.cos(angle)*spd, vy: Math.sin(angle)*spd - 2,
+      life: 40, maxLife: 40, color, size: 4 + Math.random()*4
+    });
+  }
+}
+
+function spawnCoinPop(x, y) {
+  for (let i = 0; i < 8; i++) {
+    particles.push({
+      x: x + Math.random()*20 - 10,
+      y, vx: (Math.random()-0.5)*2,
+      vy: -4 - Math.random()*3,
+      life: 50, maxLife: 50, color: C.coin, size: 5, type: 'coin'
+    });
+  }
+}
+
+// ---- UPDATE ----
+function update() {
+  if (state !== 'playing') return;
+
+  const allPlats = [...lvl.platforms, ...lvl.pipes.map(p=>({...p,type:'pipe'}))];
+
+  // Player input
+  const spd = 3.2;
+  if (keys['ArrowLeft'] || keys['KeyA']) {
+    player.vx = -spd;
+    player.facingRight = false;
+  } else if (keys['ArrowRight'] || keys['KeyD']) {
+    player.vx = spd;
+    player.facingRight = true;
+  } else {
+    player.vx *= 0.8;
+  }
+
+  if ((keys['Space'] || keys['ArrowUp'] || keys['KeyW']) && player.onGround) {
+    player.vy = -11;
+    player.onGround = false;
+  }
+
+  // Gravity
+  player.vy += 0.5;
+  if (player.vy > 14) player.vy = 14;
+
+  player.x += player.vx;
+  resolveX(player, allPlats);
+  player.y += player.vy;
+  resolveY(player, allPlats);
+
+  // Qblock hits
+  if (player.vy < 0) {
+    for (const qb of lvl.qblocks) {
+      if (!qb.hit) {
+        const hitBox = { x: qb.x, y: qb.y - 4, w: qb.w, h: 8 };
+        const playerHead = { x: player.x+4, y: player.y, w: player.w-8, h: 4 };
+        if (rectOverlap(playerHead, hitBox)) {
+          qb.hit = true;
+          qb.bounceY = -8;
+          coins++;
+          score += 50;
+          spawnCoinPop(qb.x + 8, qb.y);
+          updateUI();
+        }
+      }
+      if (qb.bounceY < 0) qb.bounceY += 1.5;
+      else qb.bounceY = 0;
+    }
+  }
+
+  // Coin collection
+  const t = Date.now() / 400;
+  for (const coin of lvl.coinItems) {
+    if (coin.collected) continue;
+    const coinBox = { x: coin.x, y: coin.y - 6 + Math.sin(t + coin.bobOffset) * 4, w: coin.w, h: coin.h };
+    if (rectOverlap(player, coinBox)) {
+      coin.collected = true;
+      coins++;
+      score += 100;
+      spawnParticles(coin.x + 8, coin.y + 8, C.coin, 5);
+      updateUI();
+    }
+  }
+
+  // Enemy update
+  for (const enemy of lvl.enemies) {
+    if (enemy.dead) {
+      enemy.deadTimer--;
+      continue;
+    }
+    enemy.vy += 0.5;
+    if (enemy.vy > 12) enemy.vy = 12;
+    enemy.x += enemy.vx;
+    resolveX(enemy, allPlats);
+    enemy.y += enemy.vy;
+    resolveY(enemy, allPlats);
+    if (enemy.onGround) {
+      // Reverse on edge or wall
+      const ahead = { x: enemy.x + (enemy.vx > 0 ? enemy.w : -4), y: enemy.y + enemy.h - 2, w: 4, h: 4 };
+      const hasFloor = allPlats.some(p => rectOverlap(ahead, { x: p.x, y: p.y, w: p.w, h: p.h }));
+      if (!hasFloor || enemy.vx === 0) enemy.vx *= -1;
+      if (enemy.vx === 0) enemy.vx = -1;
+    }
+
+    // Player vs enemy
+    if (!player.dead && player.invincible <= 0 && rectOverlap(player, { x: enemy.x+2, y: enemy.y+2, w: enemy.w-4, h: enemy.h-4 })) {
+      const prevBottom = player.y + player.h - player.vy;
+      if (player.vy > 0 && prevBottom <= enemy.y + 10) {
+        // Stomp
+        enemy.dead = true;
+        enemy.deadTimer = 30;
+        player.vy = -7;
+        score += 200;
+        spawnParticles(enemy.x + 16, enemy.y + 16, C.goomba, 8);
+        updateUI();
+      } else {
+        // Hurt
+        player.invincible = 120;
+        lives--;
+        updateUI();
+        if (lives <= 0) { state = 'gameover'; showOverlay('GAME OVER', 'You ran out of lives!', 'PLAY AGAIN'); return; }
+        score = Math.max(0, score - 500);
+        updateUI();
+      }
+    }
+  }
+
+  // Flag check
+  const flagBox = { x: lvl.flag.x + 16, y: lvl.flag.poleY, w: 16, h: lvl.flag.poleH };
+  if (rectOverlap(player, flagBox)) {
+    state = 'win';
+    score += 2000;
+    updateUI();
+    winTimer = 120;
+  }
+
+  // Fall death
+  if (player.y > H + 64) {
+    lives--;
+    updateUI();
+    if (lives <= 0) { state = 'gameover'; showOverlay('GAME OVER', 'You fell too many times!', 'PLAY AGAIN'); return; }
+    player = makePlayer();
+    camera.x = 0;
+  }
+
+  if (player.invincible > 0) player.invincible--;
+
+  // Camera
+  const targetCam = player.x - W / 3;
+  camera.x += (targetCam - camera.x) * 0.12;
+  camera.x = Math.max(0, Math.min(camera.x, lvl.WORLD_W - W));
+
+  // Particles
+  for (let i = particles.length - 1; i >= 0; i--) {
+    const p = particles[i];
+    p.x += p.vx; p.y += p.vy;
+    p.vy += 0.15;
+    p.life--;
+    if (p.life <= 0) particles.splice(i, 1);
+  }
+
+  // Win timer
+  if (state === 'win') {
+    winTimer--;
+    if (winTimer <= 0) {
+      level++;
+      lvl = buildLevel();
+      player = makePlayer();
+      camera.x = 0;
+      particles = [];
+      state = 'playing';
+      updateUI();
+    }
+  }
+
+  // Animation
+  player.animTimer++;
+  if (Math.abs(player.vx) > 0.5 && player.onGround) {
+    if (player.animTimer > 8) { player.animFrame = (player.animFrame + 1) % 3; player.animTimer = 0; }
+  } else {
+    player.animFrame = 0;
+  }
+}
+
+// ---- DRAW ----
+function drawPixelRect(x, y, w, h, col, col2) {
+  ctx.fillStyle = col;
+  ctx.fillRect(x, y, w, h);
+  if (col2) {
+    ctx.fillStyle = col2;
+    ctx.fillRect(x, y, w, 3);
+    ctx.fillRect(x, y, 3, h);
+  }
+}
+
+function drawCloud(x, y) {
+  ctx.fillStyle = C.cloud;
+  ctx.fillRect(x+8, y+8, 32, 12);
+  ctx.fillRect(x+4, y+4, 16, 8);
+  ctx.fillRect(x+20, y, 20, 12);
+  ctx.fillStyle = C.cloudShadow;
+  ctx.fillRect(x+8, y+18, 32, 2);
+}
+
+function drawHill(x, y, r) {
+  ctx.fillStyle = C.hill;
+  ctx.beginPath();
+  ctx.arc(x, y, r, Math.PI, 0);
+  ctx.fill();
+  ctx.fillStyle = C.hillShine;
+  ctx.beginPath();
+  ctx.arc(x - r*0.2, y - r*0.3, r*0.35, Math.PI, 0);
+  ctx.fill();
+}
+
+function drawPlayer(p) {
+  const x = Math.round(p.x - camera.x);
+  const y = Math.round(p.y);
+  if (p.invincible > 0 && Math.floor(p.invincible / 6) % 2 === 0) return;
+  const flip = !p.facingRight;
+  ctx.save();
+  if (flip) { ctx.translate(x + p.w, 0); ctx.scale(-1, 1); }
+  const ox = flip ? 0 : x;
+
+  // Hat
+  drawPixelRect(ox+4, y, 20, 8, C.playerHat);
+  drawPixelRect(ox, y+4, 28, 6, C.playerHat);
+  // Face
+  drawPixelRect(ox+2, y+8, 24, 14, C.playerSkin);
+  // Eyes
+  ctx.fillStyle = '#000';
+  ctx.fillRect(ox+8, y+11, 4, 4);
+  ctx.fillStyle = '#fff';
+  ctx.fillRect(ox+9, y+12, 2, 2);
+  // Mustache
+  ctx.fillStyle = '#6b3a1f';
+  ctx.fillRect(ox+6, y+18, 16, 3);
+  // Body
+  drawPixelRect(ox+4, y+22, 20, 10, C.player);
+  // Arms
+  if (p.animFrame === 1) {
+    drawPixelRect(ox+0, y+22, 6, 8, C.playerSkin);
+    drawPixelRect(ox+22, y+24, 6, 8, C.playerSkin);
+  } else if (p.animFrame === 2) {
+    drawPixelRect(ox+0, y+26, 6, 8, C.playerSkin);
+    drawPixelRect(ox+22, y+22, 6, 8, C.playerSkin);
+  } else {
+    drawPixelRect(ox-2, y+22, 8, 10, C.playerSkin);
+    drawPixelRect(ox+22, y+22, 8, 10, C.playerSkin);
+  }
+  // Legs
+  const legOff = player.onGround ? (p.animFrame % 2 === 0 ? 0 : 3) : 0;
+  drawPixelRect(ox+4, y+32, 9, 4, '#3a2a1a');
+  drawPixelRect(ox+15, y+32, 9, 4, '#3a2a1a');
+
+  ctx.restore();
+}
+
+function drawGoomba(e) {
+  const x = Math.round(e.x - camera.x);
+  const y = Math.round(e.y);
+  if (e.dead) {
+    // Squished
+    ctx.fillStyle = C.goomba;
+    ctx.fillRect(x, y+22, 32, 10);
+    ctx.fillStyle = C.goombaDark;
+    ctx.fillRect(x+4, y+22, 6, 6);
+    ctx.fillRect(x+22, y+22, 6, 6);
+    return;
+  }
+  // Body
+  drawPixelRect(x+2, y+8, 28, 20, C.goomba);
+  // Head lumps
+  ctx.fillStyle = C.goomba;
+  ctx.fillRect(x, y+4, 12, 10);
+  ctx.fillRect(x+20, y+4, 12, 10);
+  // Eyes
+  ctx.fillStyle = '#fff';
+  ctx.fillRect(x+4, y+8, 8, 8);
+  ctx.fillRect(x+20, y+8, 8, 8);
+  ctx.fillStyle = '#000';
+  ctx.fillRect(x+7, y+10, 4, 4);
+  ctx.fillRect(x+23, y+10, 4, 4);
+  // Angry brows
+  ctx.fillStyle = C.goombaDark;
+  ctx.fillRect(x+3, y+6, 9, 3);
+  ctx.fillRect(x+20, y+6, 9, 3);
+  // Feet
+  drawPixelRect(x, y+26, 14, 6, C.goombaDark);
+  drawPixelRect(x+18, y+26, 14, 6, C.goombaDark);
+}
+
+function drawCoin(coin, t) {
+  if (coin.collected) return;
+  const cx = Math.round(coin.x - camera.x);
+  const cy = Math.round(coin.y - 6 + Math.sin(t + coin.bobOffset) * 4);
+  ctx.fillStyle = C.coin;
+  ctx.fillRect(cx+3, cy, 10, 16);
+  ctx.fillStyle = C.coinShine;
+  ctx.fillRect(cx+4, cy+2, 4, 8);
+}
+
+function drawQBlock(qb) {
+  const x = Math.round(qb.x - camera.x);
+  const y = Math.round(qb.y + qb.bounceY);
+  const col = qb.hit ? '#a87040' : C.qBlock;
+  const shine = qb.hit ? '#c09060' : C.qBlockShine;
+  drawPixelRect(x, y, 32, 32, col, shine);
+  if (!qb.hit) {
+    ctx.fillStyle = '#c07000';
+    ctx.font = 'bold 18px monospace';
+    ctx.fillText('?', x+10, y+22);
+    ctx.fillStyle = '#ffe080';
+    ctx.fillText('?', x+9, y+21);
+  } else {
+    ctx.fillStyle = '#806030';
+    for (let i = 0; i < 3; i++) for (let j = 0; j < 3; j++) {
+      if ((i+j) % 2 === 0) ctx.fillRect(x+4+i*8, y+4+j*8, 7, 7);
+    }
+  }
+}
+
+function drawPlatform(p) {
+  const x = Math.round(p.x - camera.x);
+  if (x > W + 64 || x < -64) return;
+  if (p.type === 'ground') {
+    drawPixelRect(x, p.y, p.w, p.h, C.ground, C.groundTop);
+    ctx.fillStyle = '#a03808';
+    for (let i = 0; i < p.w; i += 16) ctx.fillRect(x+i, p.y+10, 15, 1);
+  } else if (p.type === 'brick') {
+    drawPixelRect(x, p.y, p.w, p.h, C.brick, C.brickTop);
+    ctx.fillStyle = '#a03808';
+    ctx.fillRect(x+1, p.y+8, 14, 1);
+    ctx.fillRect(x+17, p.y+8, 14, 1);
+    ctx.fillRect(x+8, p.y, 1, 16);
+  } else if (p.type === 'pipe') {
+    // drawn separately
+  }
+}
+
+function drawPipe(pipe) {
+  const x = Math.round(pipe.x - camera.x);
+  const y = pipe.y;
+  drawPixelRect(x+4, y+12, 40, pipe.h, C.pipe, C.pipeTop);
+  drawPixelRect(x, y, 48, 14, C.pipe);
+  ctx.fillStyle = C.pipeDark;
+  ctx.fillRect(x+20, y+14, 8, pipe.h);
+  ctx.fillStyle = C.pipeTop;
+  ctx.fillRect(x+4, y+2, 40, 4);
+}
+
+function drawFlag() {
+  const fx = Math.round(lvl.flag.x + 16 - camera.x);
+  const fy = lvl.flag.poleY;
+  ctx.fillStyle = C.pole;
+  ctx.fillRect(fx+6, fy, 4, lvl.flag.poleH);
+  // Flag
+  ctx.fillStyle = C.flag;
+  ctx.fillRect(fx+10, fy, 28, 20);
+  ctx.fillStyle = '#005512';
+  ctx.fillRect(fx+10, fy+8, 28, 4);
+  // Ball
+  ctx.fillStyle = C.star;
+  ctx.fillRect(fx+4, fy-4, 8, 8);
+}
+
+function drawBackground() {
+  // Sky gradient
+  const grad = ctx.createLinearGradient(0, 0, 0, H);
+  grad.addColorStop(0, '#4070e0');
+  grad.addColorStop(1, '#80b8ff');
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, W, H);
+
+  // Hills (parallax)
+  const hills = [
+    {x:100,y:H-80,r:120}, {x:400,y:H-90,r:150}, {x:700,y:H-80,r:100},
+    {x:1000,y:H-85,r:130}, {x:1300,y:H-80,r:110}, {x:1600,y:H-90,r:145},
+    {x:1900,y:H-80,r:120}, {x:2200,y:H-85,r:135},
+  ];
+  hills.forEach(h => drawHill(Math.round(h.x - camera.x * 0.4), h.y, h.r));
+
+  // Clouds (slow parallax)
+  const clouds = [
+    {x:80,y:60},{x:280,y:40},{x:600,y:70},{x:900,y:50},
+    {x:1200,y:65},{x:1500,y:45},{x:1800,y:60},{x:2100,y:40},
+    {x:2400,y:55},{x:2700,y:70},
+  ];
+  clouds.forEach(c => drawCloud(Math.round(c.x - camera.x * 0.2), c.y));
+}
+
+function drawParticles() {
+  for (const p of particles) {
+    const a = p.life / p.maxLife;
+    ctx.globalAlpha = a;
+    ctx.fillStyle = p.color;
+    if (p.type === 'coin') {
+      ctx.fillRect(Math.round(p.x - 4), Math.round(p.y - 4), 8, 8);
+    } else {
+      ctx.fillRect(Math.round(p.x - p.size/2), Math.round(p.y - p.size/2), p.size, p.size);
+    }
+  }
+  ctx.globalAlpha = 1;
+}
+
+function draw() {
+  ctx.clearRect(0, 0, W, H);
+  drawBackground();
+
+  // Platforms
+  for (const p of lvl.platforms) drawPlatform(p);
+  for (const pipe of lvl.pipes) drawPipe(pipe);
+
+  drawFlag();
+
+  // Q-blocks
+  for (const qb of lvl.qblocks) drawQBlock(qb);
+
+  // Coins
+  const t = Date.now() / 400;
+  for (const coin of lvl.coinItems) drawCoin(coin, t);
+
+  // Enemies
+  for (const e of lvl.enemies) {
+    if (e.x - camera.x > -64 && e.x - camera.x < W + 64) drawGoomba(e);
+  }
+
+  // Player
+  drawPlayer(player);
+
+  // Particles
+  drawParticles();
+
+  // Win flash
+  if (state === 'win') {
+    ctx.fillStyle = `rgba(255,255,100,${0.15 + 0.1 * Math.sin(Date.now()/100)})`;
+    ctx.fillRect(0, 0, W, H);
+  }
+}
+
+// ---- GAME LOOP ----
+function loop() {
+  update();
+  draw();
+  requestAnimationFrame(loop);
+}
+
+// ---- UI ----
+function updateUI() {
+  document.getElementById('scoreDisplay').textContent = score;
+  document.getElementById('coinDisplay').textContent = coins;
+  document.getElementById('livesDisplay').textContent = lives;
+  document.getElementById('levelDisplay').textContent = level;
+}
+
+function showOverlay(title, sub, btn) {
+  const ov = document.getElementById('overlay');
+  ov.style.display = 'flex';
+  ov.innerHTML = `
+    <h1>${title}</h1>
+    <p>${sub}</p>
+    <button id="startBtn" onclick="restartGame()" style="font-family:'Press Start 2P',monospace;font-size:11px;padding:12px 28px;background:#ff6b35;color:#fff;border:none;cursor:pointer;box-shadow:0 4px 0 #c0392b;letter-spacing:1px;">${btn}</button>
+  `;
+}
+
+function restartGame() {
+  score = 0; coins = 0; lives = 3; level = 1;
+  lvl = buildLevel();
+  player = makePlayer();
+  camera.x = 0;
+  particles = [];
+  state = 'playing';
+  updateUI();
+  document.getElementById('overlay').style.display = 'none';
+}
+
+document.getElementById('startBtn').onclick = restartGame;
+
+// ---- KEYBOARD ----
+window.addEventListener('keydown', e => { keys[e.code] = true; e.preventDefault(); });
+window.addEventListener('keyup', e => { keys[e.code] = false; });
+
+// Start loop
+loop();
+</script>
+</body>
+</html>
